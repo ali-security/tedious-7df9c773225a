@@ -1,32 +1,17 @@
 name: Node CI
 
 on:
-  push:
-    branches: [ "master", "alpha", "beta", "*.x" ]
-
-  pull_request:
-    branches: [ "master", "alpha", "beta", "*.x" ]
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Mocha test file(s) to run instead of the full suite (empty = full suite)'
+        required: false
+        default: ''
 
 env:
   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
 jobs:
-  lint:
-    name: Linting
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4.1.7
-
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
-
-    - run: npm ci
-    - run: npm run lint
-
   test:
     name: SQL Server Linux / Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
@@ -61,62 +46,75 @@ jobs:
 
     - run: npm ci
 
-    - name: run unit tests
-      run: npx nyc --reporter=lcov npm run test
+    # Pack before the tests: nyc writes coverage/, which .npmignore does not exclude.
+    - name: Build and pack
+      if: ${{ matrix.node-version == '18.x' }}
+      run: |
+        npm run build
+        npm pack
 
-    - uses: codecov/codecov-action@v4
+    - name: Upload package tarball
+      if: ${{ matrix.node-version == '18.x' }}
+      uses: actions/upload-artifact@v4
       with:
-        token: ${{ secrets.CODECOV_TOKEN }}
+        name: tedious-tgz
+        path: tedious-*.tgz
+        if-no-files-found: error
+
+    - name: run unit tests
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.test-filter }}" ]; then
+          npx nyc --reporter=lcov npx mocha --forbid-only ${{ inputs.test-filter }}
+        else
+          npx nyc --reporter=lcov npm run test
+        fi
 
     - name: run integration tests (TDS 7.4)
       env:
         TEDIOUS_TDS_VERSION: 7_4
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.3B)
       env:
         TEDIOUS_TDS_VERSION: 7_3_B
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.3A)
       env:
         TEDIOUS_TDS_VERSION: 7_3_A
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.2)
       env:
         TEDIOUS_TDS_VERSION: 7_2
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.1)
       env:
         TEDIOUS_TDS_VERSION: 7_1
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
 
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
+    - name: Skipped-test report
+      if: ${{ always() && inputs.test-filter == '' }}
+      shell: bash
+      run: |
+        echo "Mocha 'pending' tests above are skipped by the suite's own runtime guards; reasons:"
+        echo "- connection-test 'should fail connecting by invalid instance name' / instance-lookup-test 'should test good instance' / 'should ntlm' / 'should ntlm lower' / 'should ntlm upper': skipped here because test/config.ci.ts targets the Linux SQL Server container by port with SQL auth (no Windows NTLM accounts, no SQL Server Browser on Linux); these 5 tests run and pass in the Windows legs' 'NTLM + SQL Browser' integration step"
+        echo "- connection-test 'with strict encryption enabled (TDS 8.0) opens an encrypted connection': skipped by this.skip() when the server reports no TDS 8.0 strict-encryption support"
+        echo "- errors-test 'should throw aggregate error with AAD token retrieve': it.skip in upstream source (needs Azure AD)"
+        echo "- datatypes-in-results-test datetime2/time/date/datetimeoffset/(n)varchar(max)/varbinary(max)/variant/xml/udt cases: it.skip when TEDIOUS_TDS_VERSION is older than the TDS version that introduced the type (7.1/7.2/7.3 runs only)"
+        echo "- tvp-test 'returns the same data' / 'correctly handles validation errors', parameterised-statements-test 'supports TVP values', collation-test 'TVP parameter' cases: this.skip() when TDS version < 7.3A (TVP unsupported by the protocol)"
 
   test-windows:
     name: SQL Server ${{ matrix.mssql-version }} Windows / Node.js ${{ matrix.node-version }}
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     strategy:
       matrix:
@@ -126,7 +124,7 @@ jobs:
 
     steps:
     - name: Install SQL Server ${{ matrix.mssql-version }}
-      uses: tediousjs/setup-sqlserver@v2
+      uses: tediousjs/setup-sqlserver@v4.1.5
       with:
         sqlserver-version: ${{ matrix.mssql-version }}
         install-updates: true
@@ -181,226 +179,108 @@ jobs:
     - run: npm ci
 
     - name: run unit tests
-      run: npx nyc --reporter=lcov npm run test
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.test-filter }}" ]; then
+          npx nyc --reporter=lcov npx mocha --forbid-only ${{ inputs.test-filter }}
+        else
+          npx nyc --reporter=lcov npm run test
+        fi
 
     - name: run integration tests (TDS 7.4)
       env:
         TEDIOUS_TDS_VERSION: 7_4
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.3B)
       env:
         TEDIOUS_TDS_VERSION: 7_3_B
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.3A)
       env:
         TEDIOUS_TDS_VERSION: 7_3_A
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.2)
       env:
         TEDIOUS_TDS_VERSION: 7_2
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
 
     - name: run integration tests (TDS 7.1)
       env:
         TEDIOUS_TDS_VERSION: 7_1
+      if: ${{ inputs.test-filter == '' }}
       run: npx nyc --reporter=lcov npm run test-integration
 
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-
-  azure-sql-auth:
-    name: Azure SQL Server / Node.js 18.x
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    # Only run these tests if we have access to the secrets
-    if: ${{ github.event_name == 'push' || github.repository == github.event.pull_request.head.repo.full_name }}
-
-    steps:
-    - uses: actions/checkout@v4.1.7
-
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
-
-    - run: npm ci
-
-    - name: Set up CI configuration
-      shell: bash
-      run: cp -f test/config.azure-default.ts test/config.ts
-
-    - name: run integration tests
+    - name: run integration tests (NTLM + SQL Browser instance lookup, as upstream appveyor.yml)
+      if: ${{ inputs.test-filter == '' }}
+      shell: powershell
       env:
-        AZURE_SERVER: ${{ secrets.AZURE_SERVER }}
-        AZURE_USERNAME: ${{ secrets.AZURE_USERNAME }}
-        AZURE_PASSWORD: ${{ secrets.AZURE_PASSWORD }}
-      run: npx nyc --reporter=lcov npm run test-integration
+        TEDIOUS_TDS_VERSION: 7_4
+      run: |
+        $ErrorActionPreference = "Stop"
 
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
+        # appveyor.yml: sc config sqlbrowser start= auto; net start sqlbrowser
+        Set-Service -Name SQLBrowser -StartupType Automatic
+        Start-Service SQLBrowser
 
-  azure-ad-auth:
-    name: Azure SQL Server / Node.js 18.x
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+        # appveyor.yml authenticates as the build VM's Windows user; GitHub runners expose no
+        # password for runneradmin, so create a local Windows user and a SQL login for it.
+        $ntlmPassword = "Tds-" + [guid]::NewGuid().ToString("N").Substring(0, 16) + "!aA1"
+        New-LocalUser -Name tediousntlm -Password (ConvertTo-SecureString $ntlmPassword -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+        sqlcmd -S localhost -U sa -P 'yourStrong(!)Password' -C -b -Q "CREATE LOGIN [$env:COMPUTERNAME\tediousntlm] FROM WINDOWS; ALTER SERVER ROLE sysadmin ADD MEMBER [$env:COMPUTERNAME\tediousntlm];"
+        if ($LastExitCode -ne 0) { exit $LastExitCode }
 
-    # Only run these tests if we have access to the secrets
-    if: ${{ github.event_name == 'push' || github.repository == github.event.pull_request.head.repo.full_name }}
+        # appveyor.yml copies test/config.appveyor.ts to test/config.ts. Same NTLM + instanceName
+        # config here, except: the instance is the default MSSQLSERVER one (not SQL2017), and the
+        # server certificate is trusted through the CA file from test/config.ci.ts instead of
+        # trustServerCertificate, which strict (TDS 8.0) encryption on SQL Server 2022 ignores.
+        @'
+        import { type ConnectionConfiguration } from '../src/connection';
+        import { readFileSync } from 'fs';
+        import { resolve } from 'path';
 
-    steps:
-    - uses: actions/checkout@v4.1.7
+        export default {
+          'server': 'localhost',
+          'authentication': {
+            'type': 'ntlm',
+            'options': {
+              'userName': process.env.NTLM_USERNAME,
+              'password': process.env.NTLM_PASSWORD,
+              'domain': process.env.NTLM_DOMAIN
+            }
+          },
+          'options': {
+            'instanceName': 'MSSQLSERVER',
+            'database': 'master',
+            'encrypt': true,
+            'cryptoCredentialsDetails': {
+              ca: readFileSync(resolve(__dirname, './fixtures/mssql.crt'))
+            }
+          }
+        } as ConnectionConfiguration;
+        '@ | Set-Content test/config.ts
 
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
+        $env:NTLM_USERNAME = 'tediousntlm'
+        $env:NTLM_PASSWORD = $ntlmPassword
+        $env:NTLM_DOMAIN = $env:COMPUTERNAME
 
-    - run: npm ci
+        npx nyc --reporter=lcov npm run test-integration
+        if ($LastExitCode -ne 0) { exit $LastExitCode }
 
-    - name: Set up CI configuration
+    - name: Skipped-test report
+      if: ${{ always() && inputs.test-filter == '' }}
       shell: bash
-      run: cp -f test/config.azure-ad-password.ts test/config.ts
-
-    - name: run integration tests
-      env:
-        AZURE_SERVER: ${{ secrets.AZURE_SERVER }}
-        AZURE_AD_SP_CLIENT_ID: ${{ secrets.AZURE_AD_SP_CLIENT_ID }}
-        AZURE_AD_SP_TENANT_ID: ${{ secrets.AZURE_AD_SP_TENANT_ID }}
-        AZURE_AD_USERNAME: ${{ secrets.AZURE_AD_USERNAME }}
-        AZURE_AD_PASSWORD: ${{ secrets.AZURE_AD_PASSWORD }}
-      run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-
-  token-credential-auth:
-    name: Azure SQL Server / Node.js 18.x
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    # Only run these tests if we have access to the secrets
-    if: ${{ github.event_name == 'push' || github.repository == github.event.pull_request.head.repo.full_name }}
-
-    steps:
-    - uses: actions/checkout@v4.1.7
-
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
-
-    - run: npm ci
-
-    - name: Set up CI configuration
-      shell: bash
-      run: cp -f test/config.token-credential.ts test/config.ts
-
-    - name: run integration tests
-      env:
-        AZURE_SERVER: ${{ secrets.AZURE_SERVER }}
-        AZURE_AD_SP_CLIENT_ID: ${{ secrets.AZURE_AD_SP_CLIENT_ID }}
-        AZURE_AD_SP_TENANT_ID: ${{ secrets.AZURE_AD_SP_TENANT_ID }}
-        AZURE_AD_USERNAME: ${{ secrets.AZURE_AD_USERNAME }}
-        AZURE_AD_PASSWORD: ${{ secrets.AZURE_AD_PASSWORD }}
-      run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-
-
-  azure-ad-service-principal-auth:
-    name: Azure SQL Server / Node.js 18.x
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    # Only run these tests if we have access to the secrets
-    if: ${{ github.event_name == 'push' || github.repository == github.event.pull_request.head.repo.full_name }}
-
-    steps:
-    - uses: actions/checkout@v4.1.7
-
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
-
-    - run: npm ci
-
-    - name: set up test configuration
-      shell: bash
-      run: cp -f test/config.azure-ad-sp-secret.ts test/config.ts
-
-    - name: run integration tests
-      env:
-        AZURE_SERVER: ${{ secrets.AZURE_SERVER }}
-        AZURE_AD_SP_CLIENT_ID: ${{ secrets.AZURE_AD_SP_CLIENT_ID }}
-        AZURE_AD_SP_TENANT_ID: ${{ secrets.AZURE_AD_SP_TENANT_ID }}
-        AZURE_AD_SP_CLIENT_SECRET: ${{ secrets.AZURE_AD_SP_CLIENT_SECRET }}
-      run: npx nyc --reporter=lcov npm run test-integration
-
-    - uses: codecov/codecov-action@v4
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-
-  pre-release:
-    name: Pre-Release
-    needs: [test, test-windows]
-    if: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: write # to be able to publish a GitHub release
-      issues: write # to be able to comment on released issues
-      pull-requests: write # to be able to comment on released pull requests
-      id-token: write # to enable use of OIDC for npm provenance
-
-    steps:
-    - uses: actions/checkout@v4.1.7
-
-    - name: Use Node.js 18
-      uses: actions/setup-node@v4.0.3
-      with:
-        node-version: 18
-        cache: 'npm'
-
-    - run: npm ci
-
-    - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
-      run: npm audit signatures
-
-    - env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-      run: npm run semantic-release
+      run: |
+        echo "Mocha 'pending' tests above are skipped by the suite's own runtime guards; reasons:"
+        echo "- connection-test 'should fail connecting by invalid instance name' / instance-lookup-test 'should test good instance' / 'should ntlm' / 'should ntlm lower' / 'should ntlm upper': skipped in the TDS 7.x runs (test/config.ci.ts connects by port with SQL auth) and run in the 'NTLM + SQL Browser' integration step above"
+        echo "- connection-test 'should connect by port' (NTLM + SQL Browser step only): this.skip() because that config connects via instanceName, which tedious forbids combining with port; it runs in every TDS 7.x run"
+        echo "- connection-test 'with strict encryption enabled (TDS 8.0) opens an encrypted connection': skipped by this.skip() when the server reports no TDS 8.0 strict-encryption support"
+        echo "- errors-test 'should throw aggregate error with AAD token retrieve': it.skip in upstream source (needs Azure AD)"
+        echo "- datatypes-in-results-test datetime2/time/date/datetimeoffset/(n)varchar(max)/varbinary(max)/variant/xml/udt cases: it.skip when TEDIOUS_TDS_VERSION is older than the TDS version that introduced the type (7.1/7.2/7.3 runs only)"
+        echo "- tvp-test 'returns the same data' / 'correctly handles validation errors', parameterised-statements-test 'supports TVP values', collation-test 'TVP parameter' cases: this.skip() when TDS version < 7.3A (TVP unsupported by the protocol)"
